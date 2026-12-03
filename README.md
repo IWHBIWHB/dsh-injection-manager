@@ -71,6 +71,9 @@ harder question: **what did this request actually inject, item by item, and who 
   the user changes each one.
 - **Tool mode** — `context_injection {ledger:true}` returns the last requests; `{ledger:true,
   entry:"<id>"}` returns one request's item list.
+- **Report mode** — `context_injection {report:true}` returns a copy-paste Markdown health report:
+  this request's composition, the largest sources, and where the host's own tool-token figure
+  disagrees with this plugin's measured estimate (see [docs/TOKENS.md](docs/TOKENS.md)).
 
 Read [the panorama](docs/INJECTION-PANORAMA.md) for the source-level mechanism (six injection
 surfaces, order tables, precedence rules, what is controllable at all) and

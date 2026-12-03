@@ -22,6 +22,7 @@ import { CONTENT_CHANNELS, TOOL_CONTENT_LIMIT, collectContent } from './lib/cont
 import { appendEvent } from './lib/events.js'
 import { getSettings, setSettings } from './lib/settings.js'
 import { renderCard, renderText } from './lib/text.js'
+import { buildReport, comparisonHint, compareMeters } from './lib/report.js'
 import { captureAssembly, configureLedger, finalizePreStep, ledgerEntries, ledgerEntry, ledgerStats, setLedgerEnabled } from './lib/ledger-capture.js'
 
 export const name = 'injection-manager'
@@ -86,7 +87,7 @@ export const inject = ['tools', 'systemPrompt', 'skills', 'agents', 'webServer']
 const TOOL_NAME = 'context_injection'
 
 const TOOL_DESCRIPTION =
-  '查看本轮请求将注入给模型的上下文构成：系统提示词段落、运行时上下文、技能目录、工具 schema、工作区规则，各占多少字符与估算 token，以及哪些条目可以关闭。只读：本工具不改策略、不改任何文件；开关在侧栏「上下文注入」面板里。可选参数 {channel, name}：只返回该条目的原文（单条 ≤32KB），不带参数才返回完整清单。加 {ledger:true} 改读注入台账：本会话每次请求实际注入的条目、归属与拦截情况（可再带 {entry, limit}）。'
+  '查看本轮请求将注入给模型的上下文构成：系统提示词段落、运行时上下文、技能目录、工具 schema、工作区规则，各占多少字符与估算 token，以及哪些条目可以关闭。只读：本工具不改策略、不改任何文件；开关在侧栏「上下文注入」面板里。可选参数 {channel, name}：只返回该条目的原文（单条 ≤32KB），不带参数才返回完整清单。加 {ledger:true} 改读注入台账：本会话每次请求实际注入的条目、归属与拦截情况（可再带 {entry, limit}）。加 {report:true} 返回一份可复制的 Markdown「上下文注入体检」：这次请求的构成、最大来源、宿主与本插件两种 token 口径的差异。'
 
 const SINGLE_CONTENT_HINT = 'channel 和 name 必须同时提供（如 {channel:"tools", name:"read"}）；不带参数调用才返回完整清单。'
 
@@ -99,6 +100,40 @@ function resolveAgent(ctx, exec) {
     /* no initiator boundary */
   }
   return { agent: undefined, source: 'none' }
+}
+
+/**
+ * Compact one-line description of a captured request for the tool card:
+ * per-surface counts, the estimate split and the three largest owners.
+ */
+function ledgerCardSummary(entry) {
+  const bySurface = entry?.bySurface ?? {}
+  const parts = [
+    `段落 ${entry?.counts?.sections ?? 0}`,
+    `上下文 ${entry?.counts?.contexts ?? 0}`,
+    `工具 ${entry?.counts?.tools ?? 0}`,
+  ]
+  if ((entry?.counts?.messages ?? 0) > 0) parts.push(`消息级 ${entry.counts.messages}`)
+  parts.push(`估算 ${Number(entry?.totals?.tokens) || 0} token`)
+  const blocked = (entry?.counts?.blockedSections ?? 0) + (entry?.counts?.blockedContexts ?? 0)
+  if (blocked > 0) parts.push(`策略拦下 ${blocked} 项`)
+  const split = ['tools', 'sections', 'contexts']
+    .filter((key) => (bySurface[key]?.tokens ?? 0) > 0)
+    .map((key) => `${key} ${Math.round(bySurface[key].tokens)}`)
+  const owners = new Map()
+  for (const row of entry?.tools ?? []) {
+    const owner = typeof row?.owner === 'string' ? row.owner : null
+    if (owner === null) continue
+    const current = owners.get(owner) ?? { items: 0, tokens: 0 }
+    current.items += 1
+    current.tokens += Number(row.tokens) || 0
+    owners.set(owner, current)
+  }
+  const top = [...owners.entries()].sort((a, b) => b[1].tokens - a[1].tokens).slice(0, 3)
+  const topText = top.map(([owner, value]) => `${owner} ${value.items} 项 ≈${Math.round(value.tokens)}`).join(' · ')
+  return [parts.join(' / '), split.length > 0 ? `分项 ${split.join(' · ')}` : null, top.length > 0 ? `最大来源 ${topText}` : null]
+    .filter((value) => value !== null)
+    .join('；')
 }
 
 export function createTool(ctx) {
@@ -121,6 +156,10 @@ export function createTool(ctx) {
           type: 'boolean',
           description: '可选：true 时改读「注入台账」——本会话每次模型请求实际注入了什么（逐项来源归属、是否被策略拦下、估算 token）。默认返回最近 5 条摘要。',
         },
+        report: {
+          type: 'boolean',
+          description: '可选：true 时返回可复制的 Markdown「上下文注入体检」——本次请求的构成、最大来源、宿主与本插件两种 token 口径的差异。',
+        },
         entry: {
           type: 'string',
           description: '可选：台账记录 id，配合 ledger:true 返回该次请求的逐项明细。',
@@ -135,10 +174,46 @@ export function createTool(ctx) {
     timeoutMs: 30000,
     output: {
       schema: {},
-      render: (_args, value) => [{ type: 'text', text: String(value?.card ?? value?.text ?? value?.content ?? '') }],
+      // Every mode must render something: {report:true} has neither card nor
+      // text, and a render that only knows those two returns an empty tool
+      // result (found in a real instance, not by the unit tests).
+      render: (_args, value) => {
+        const direct = value?.report ?? value?.card ?? value?.text ?? value?.content
+        if (typeof direct === 'string' && direct.length > 0) return [{ type: 'text', text: direct }]
+        try {
+          const json = JSON.stringify(value ?? null)
+          return [{ type: 'text', text: json === undefined ? '' : json.slice(0, 24000) }]
+        } catch {
+          return [{ type: 'text', text: '' }]
+        }
+      },
     },
     async execute(args, exec) {
       const { agent, source } = resolveAgent(ctx, exec)
+      if (args?.report === true) {
+        // A copy-paste report: the panel answer as Markdown, including the one
+        // thing the panel cannot show — how the host's own tool-token figure
+        // compares with this plugin's measured estimate.
+        const snapshot = await buildSnapshot(ctx, agent, source, exec?.signal)
+        const sessionId = typeof agent?.id === 'string' ? agent.id : undefined
+        let newest = null
+        try {
+          newest = ledgerEntries({ session: sessionId, limit: 1 }).latest ?? null
+        } catch {
+          newest = null
+        }
+        const report = buildReport({ snapshot, ledgerEntry: newest })
+        return JSON.parse(
+          JSON.stringify({
+            ok: true,
+            apiVersion: 3,
+            report: report.text,
+            summary: report.summary,
+            comparison: report.comparison,
+            note: '报告是 Markdown 文本，可直接复制；token 为估算（按字符类别实测），不是计费口径；台账只覆盖插件启动之后的请求。',
+          }),
+        )
+      }
       if (args?.ledger === true) {
         // Ledger mode: the record captured at the assembly waterfall, i.e. what
         // the model was really given, not a re-derivation.
@@ -163,7 +238,7 @@ export function createTool(ctx) {
             latest,
             card: latest === null
               ? '注入台账：本会话还没有请求记录（发一条消息后出现）。'
-              : `注入台账：${payload.total} 次请求；最近一次 ${latest.id}，段落 ${latest.counts.sections} / 上下文 ${latest.counts.contexts} / 工具 ${latest.counts.tools}，估算 ${latest.totals.tokens} token，策略拦下 ${latest.counts.blockedSections + latest.counts.blockedContexts} 项。完整明细用 {ledger:true, entry:"<id>"}。`,
+              : `注入台账：${payload.total} 次请求；最近一次 ${latest.id}，${ledgerCardSummary(latest)}。完整明细用 {ledger:true, entry:"<id>"}。`,
             note: '台账只读：记录来自 system-prompt/assemble 装配现场，含每次请求的精确文本摘要与归属；原文用面板台账页查看。',
           }),
         )
@@ -202,7 +277,12 @@ export function createTool(ctx) {
         apiVersion: 3,
         ...snapshot,
         text: renderText(snapshot),
-        card: renderCard(snapshot),
+        card: (() => {
+          const base = renderCard(snapshot)
+          const toolsRow = (snapshot.channels ?? []).find((row) => row.id === 'tools')
+          const hint = comparisonHint(compareMeters(snapshot?.context?.breakdown?.tools, toolsRow?.tokens))
+          return hint === null ? base : `${base}\n${hint}`
+        })(),
       }
       // The tool result must be lossless JSON.
       return JSON.parse(JSON.stringify(payload))

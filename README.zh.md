@@ -59,6 +59,7 @@ MCP 的环境，230 个工具声明就能吃掉首轮 84k 里的约 67k。这些
 - **边界写在界面上**：常驻卡片列出插件管不了的注入（时间、tmux、计划/目标通知、AGENTS.md、
   技能目录、压缩摘要）与各自的人工改法。
 - **工具模式**：`context_injection {ledger:true}` 读最近请求，`{ledger:true, entry:"<id>"}` 读单条明细。
+- **体检报告**：`context_injection {report:true}` 返回一份可复制的 Markdown 报告——这次请求的构成、最大来源、以及宿主自己的工具 token 读数与本插件实测估算差多少（口径见 [docs/TOKENS.md](docs/TOKENS.md)）。
 
 机制细节看 [全景图](docs/INJECTION-PANORAMA.md)，采集设计看 [v3 设计](docs/DESIGN-v3.md)。
 

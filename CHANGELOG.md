@@ -1,5 +1,38 @@
 # Changelog
 
+## 3.1.0 — 2026-12-03
+
+### Added
+
+- **`context_injection {report:true}` — a copy-paste health report.** The panel answers the
+  question only for someone who already opened it; this returns the same answer as Markdown:
+  this request's composition (sections / contexts / skills / tools / rules), the estimated
+  volume, the three largest sources by owner, the savable share, and — the part the panel
+  cannot show — where the host's own tool-token figure disagrees with this plugin's measured
+  estimate. Built for pasting into a chat, an issue or a bug report without screenshots.
+- **The two meters are now compared explicitly.** The host measures tool tokens with its own
+  meter; this plugin measures the same schemas with a class-calibrated table. When the two
+  differ by ≥1.5× or ≤0.67×, the tool card and the report say so, cite the direction, and link
+  the upstream measurement (deepseek-harness discussion #13906). No silent mixing of numbers.
+- **The ledger card is a real summary.** Instead of counts only, `{ledger:true}` now reports the
+  estimate split per surface and the three largest tool owners with item counts and tokens.
+
+### Fixed
+
+- **`{report:true}` rendered as an empty tool result on a real host.** `output.render` only knew
+  `card`/`text`/`content`, and the report mode returns `report`; the host therefore showed an
+  empty result and the agent retried blindly. Found by calling the tool on the isolated real
+  instance, not by the unit tests (which call `execute` directly and never go through `render`).
+  Render now falls back to the report text, then to a bounded JSON string.
+
+### Verification
+
+- 179 tests / 0 fail, including the report composition, the meter-comparison thresholds
+  (quiet when close, named in both directions, no claim when either side is missing) and the
+  tool mode end to end.
+- Real isolated instance: the tool call returns the Markdown report with the live request's
+  numbers and, when present, the host-vs-plugin comparison line.
+
 ## 3.0.6 — 2026-11-22
 
 ### Changed
